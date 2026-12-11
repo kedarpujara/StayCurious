@@ -1,10 +1,29 @@
-import { generateText } from 'ai'
+import { generateText, generateObject } from 'ai'
+import { z } from 'zod'
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { getModel, getDefaultProvider } from '@/lib/ai/providers'
 import { COURSE_SYSTEM, getCoursePrompt, QUIZ_SYSTEM, getQuizPrompt } from '@/lib/ai/prompts'
 import { isRecentTopic, searchWeb, formatSearchContext } from '@/lib/search'
 import type { AIProvider, CourseContent, Quiz } from '@/types'
+
+// Structured-output schema mirroring the CourseContent contract that the
+// validation below (and every downstream consumer) already expects.
+const courseContentSchema = z.object({
+  title: z.string().optional(),
+  sections: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        title: z.string().min(1),
+        content: z.string().min(1),
+        example: z.string().optional(),
+        estimatedMinutes: z.number(),
+      })
+    )
+    .min(1),
+  totalEstimatedMinutes: z.number(),
+})
 
 export async function POST(request: Request) {
   try {
@@ -45,29 +64,27 @@ export async function POST(request: Request) {
       }
     }
 
-    // Generate course content. Sonnet 5.5's output occasionally fails the
-    // JSON/section contract below, so on a parse/validation failure we
-    // regenerate once before giving up.
+    // Generate course content via structured output: the provider enforces
+    // the CourseContent schema instead of free-text JSON + regex extraction
+    // (which failed near-deterministically on Sonnet 5.5), and an explicit
+    // generous maxOutputTokens keeps long courses from truncating. On a
+    // generation/validation failure we regenerate once before giving up.
     let content: CourseContent | null = null
     let lastValidationError: unknown = null
     for (let attempt = 1; attempt <= 2 && !content; attempt++) {
-      const { text } = await generateText({
-        model,
-        system: COURSE_SYSTEM,
-        prompt: getCoursePrompt(topic, searchContext),
-      })
-
-      console.log(`[API/Course] Raw AI response length (attempt ${attempt}):`, text?.length)
-
       try {
-        // Extract JSON from the response (in case there's extra text)
-        const jsonMatch = text.match(/\{[\s\S]*\}/)
-        if (!jsonMatch) {
-          console.error('[API/Course] No JSON found in response. Raw text:', text?.substring(0, 500))
-          throw new Error('No JSON found in response')
+        const { object } = await generateObject({
+          model,
+          schema: courseContentSchema,
+          system: COURSE_SYSTEM,
+          prompt: getCoursePrompt(topic, searchContext),
+          maxOutputTokens: 16000,
+        })
+
+        const parsed: CourseContent = {
+          ...object,
+          generatedAt: new Date().toISOString(),
         }
-        const parsed = JSON.parse(jsonMatch[0]) as CourseContent
-        parsed.generatedAt = new Date().toISOString()
 
         console.log('[API/Course] Parsed content sections:', parsed.sections?.length || 0)
 
@@ -86,9 +103,9 @@ export async function POST(request: Request) {
         }
 
         content = parsed
-      } catch (parseError) {
-        lastValidationError = parseError
-        console.error(`[API/Course] Attempt ${attempt} failed to produce valid course content:`, parseError)
+      } catch (generationError) {
+        lastValidationError = generationError
+        console.error(`[API/Course] Attempt ${attempt} failed to produce valid course content:`, generationError)
       }
     }
 
