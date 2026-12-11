@@ -7,11 +7,14 @@ import { COURSE_SYSTEM, getCoursePrompt, QUIZ_SYSTEM, getQuizPrompt } from '@/li
 import { isRecentTopic, searchWeb, formatSearchContext } from '@/lib/search'
 import type { AIProvider, CourseContent, Quiz } from '@/types'
 
-// Structured-output schema mirroring the CourseContent contract that the
+// Structured-output schemas mirroring the CourseContent contract that the
 // validation below (and every downstream consumer) already expects.
 // NOTE: no min-length/min-items constraints — provider structured-output
-// modes reject them (fast 400s); non-emptiness is enforced by the route's
-// own validation below, exactly as it was for free-text JSON.
+// modes reject them; non-emptiness is enforced by the route's own
+// validation below, exactly as it was for free-text JSON. Two variants
+// because the providers' structured modes accept different shapes:
+// Anthropic's output_format takes optional fields as-is, while OpenAI's
+// strict mode requires every key present (optionals become nullable).
 const courseContentSchema = z.object({
   title: z.string().optional(),
   sections: z.array(
@@ -20,6 +23,19 @@ const courseContentSchema = z.object({
       title: z.string(),
       content: z.string(),
       example: z.string().optional(),
+      estimatedMinutes: z.number(),
+    })
+  ),
+  totalEstimatedMinutes: z.number(),
+})
+const courseContentSchemaStrict = z.object({
+  title: z.string().nullable(),
+  sections: z.array(
+    z.object({
+      id: z.string(),
+      title: z.string(),
+      content: z.string(),
+      example: z.string().nullable(),
       estimatedMinutes: z.number(),
     })
   ),
@@ -74,16 +90,54 @@ export async function POST(request: Request) {
     let lastValidationError: unknown = null
     for (let attempt = 1; attempt <= 2 && !content; attempt++) {
       try {
-        const { object } = await generateObject({
-          model,
-          schema: courseContentSchema,
-          system: COURSE_SYSTEM,
-          prompt: getCoursePrompt(topic, searchContext),
-          maxOutputTokens: 16000,
-        })
+        let raw: {
+          title?: string | null
+          sections: Array<{
+            id: string
+            title: string
+            content: string
+            example?: string | null
+            estimatedMinutes: number
+          }>
+          totalEstimatedMinutes: number
+        }
+        if (selectedProvider === 'openai') {
+          const { object } = await generateObject({
+            model,
+            schema: courseContentSchemaStrict,
+            system: COURSE_SYSTEM,
+            prompt: getCoursePrompt(topic, searchContext),
+            maxOutputTokens: 16000,
+          })
+          raw = object
+        } else {
+          const { object } = await generateObject({
+            model,
+            schema: courseContentSchema,
+            system: COURSE_SYSTEM,
+            prompt: getCoursePrompt(topic, searchContext),
+            maxOutputTokens: 16000,
+            // claude-sonnet-5-5 rejects forced tool choice ("tool_choice:
+            // type \"tool\" and \"any\" are not supported for this model"),
+            // which is the SDK's default object mode for Anthropic.
+            // outputFormat uses the model's native structured outputs.
+            providerOptions: {
+              anthropic: { structuredOutputMode: 'outputFormat' },
+            },
+          })
+          raw = object
+        }
 
         const parsed: CourseContent = {
-          ...object,
+          title: raw.title ?? undefined,
+          sections: raw.sections.map((s) => ({
+            id: s.id,
+            title: s.title,
+            content: s.content,
+            example: s.example ?? undefined,
+            estimatedMinutes: s.estimatedMinutes,
+          })),
+          totalEstimatedMinutes: raw.totalEstimatedMinutes,
           generatedAt: new Date().toISOString(),
         }
 
