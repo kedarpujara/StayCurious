@@ -167,13 +167,7 @@ export async function POST(request: Request) {
     if (!content) {
       console.error('[API/Course] Failed to generate valid course content after retry:', lastValidationError)
       return NextResponse.json(
-        {
-          error: 'Failed to generate valid course content',
-          // TEMP-DIAG (revert): surface the underlying generation error
-          detail: String(
-            (lastValidationError as { message?: unknown })?.message ?? lastValidationError
-          ).slice(0, 800),
-        },
+        { error: 'Failed to generate valid course content' },
         { status: 500 }
       )
     }
