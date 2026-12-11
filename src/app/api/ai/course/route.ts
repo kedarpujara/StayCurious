@@ -45,51 +45,55 @@ export async function POST(request: Request) {
       }
     }
 
-    // Generate course content
-    const { text } = await generateText({
-      model,
-      system: COURSE_SYSTEM,
-      prompt: getCoursePrompt(topic, searchContext),
-    })
+    // Generate course content. Sonnet 5.5's output occasionally fails the
+    // JSON/section contract below, so on a parse/validation failure we
+    // regenerate once before giving up.
+    let content: CourseContent | null = null
+    let lastValidationError: unknown = null
+    for (let attempt = 1; attempt <= 2 && !content; attempt++) {
+      const { text } = await generateText({
+        model,
+        system: COURSE_SYSTEM,
+        prompt: getCoursePrompt(topic, searchContext),
+      })
 
-    console.log('[API/Course] Raw AI response length:', text?.length)
+      console.log(`[API/Course] Raw AI response length (attempt ${attempt}):`, text?.length)
 
-    // Parse the JSON response
-    let content: CourseContent
-    try {
-      // Extract JSON from the response (in case there's extra text)
-      const jsonMatch = text.match(/\{[\s\S]*\}/)
-      if (!jsonMatch) {
-        console.error('[API/Course] No JSON found in response. Raw text:', text?.substring(0, 500))
-        throw new Error('No JSON found in response')
-      }
-      content = JSON.parse(jsonMatch[0])
-      content.generatedAt = new Date().toISOString()
-
-      console.log('[API/Course] Parsed content sections:', content.sections?.length || 0)
-
-      // Validate that sections exist and are properly formatted
-      if (!content.sections || !Array.isArray(content.sections) || content.sections.length === 0) {
-        console.error('[API/Course] Invalid sections in parsed content:', JSON.stringify(content).substring(0, 500))
-        return NextResponse.json(
-          { error: 'Generated course has no sections. Please try again.' },
-          { status: 500 }
-        )
-      }
-
-      // Validate each section has required fields
-      for (const section of content.sections) {
-        if (!section.id || !section.title || !section.content) {
-          console.error('[API/Course] Section missing required fields:', section)
-          return NextResponse.json(
-            { error: 'Generated course has malformed sections. Please try again.' },
-            { status: 500 }
-          )
+      try {
+        // Extract JSON from the response (in case there's extra text)
+        const jsonMatch = text.match(/\{[\s\S]*\}/)
+        if (!jsonMatch) {
+          console.error('[API/Course] No JSON found in response. Raw text:', text?.substring(0, 500))
+          throw new Error('No JSON found in response')
         }
+        const parsed = JSON.parse(jsonMatch[0]) as CourseContent
+        parsed.generatedAt = new Date().toISOString()
+
+        console.log('[API/Course] Parsed content sections:', parsed.sections?.length || 0)
+
+        // Validate that sections exist and are properly formatted
+        if (!parsed.sections || !Array.isArray(parsed.sections) || parsed.sections.length === 0) {
+          console.error('[API/Course] Invalid sections in parsed content:', JSON.stringify(parsed).substring(0, 500))
+          throw new Error('Generated course has no sections')
+        }
+
+        // Validate each section has required fields
+        for (const section of parsed.sections) {
+          if (!section.id || !section.title || !section.content) {
+            console.error('[API/Course] Section missing required fields:', section)
+            throw new Error('Generated course has malformed sections')
+          }
+        }
+
+        content = parsed
+      } catch (parseError) {
+        lastValidationError = parseError
+        console.error(`[API/Course] Attempt ${attempt} failed to produce valid course content:`, parseError)
       }
-    } catch (parseError) {
-      console.error('[API/Course] Failed to parse course content:', parseError)
-      console.error('[API/Course] Raw text that failed:', text?.substring(0, 1000))
+    }
+
+    if (!content) {
+      console.error('[API/Course] Failed to generate valid course content after retry:', lastValidationError)
       return NextResponse.json(
         { error: 'Failed to generate valid course content' },
         { status: 500 }
