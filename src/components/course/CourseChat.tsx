@@ -2,9 +2,9 @@
 
 import { useState, useCallback, useRef, useEffect } from 'react'
 import { motion } from 'framer-motion'
-import { MessageCircle, Send, Keyboard, Mic, ChevronDown } from 'lucide-react'
+import { MessageCircle, Send, Keyboard, Mic, ChevronDown, Loader2 } from 'lucide-react'
 import { Button, Card } from '@/components/ui'
-import { useDeepgram } from '@/hooks/useDeepgram'
+import { useMuseVoice } from '@/hooks/useMuseVoice'
 import { cn } from '@/lib/utils/cn'
 
 interface ChatMessage {
@@ -30,12 +30,13 @@ export function CourseChat({ courseId, courseTopic, currentSectionId }: CourseCh
 
   const {
     isListening,
+    isSettling,
     transcript,
     interimTranscript,
     startListening,
-    stopListening,
+    stopAndSettle,
     reset: resetVoice,
-  } = useDeepgram()
+  } = useMuseVoice()
 
   const fullTranscript = transcript + (interimTranscript ? ' ' + interimTranscript : '')
 
@@ -119,21 +120,20 @@ export function CourseChat({ courseId, courseTopic, currentSectionId }: CourseCh
     }
   }, [courseId, currentSectionId, isLoading, messages, resetVoice])
 
-  const handleVoiceToggle = useCallback(() => {
+  const handleVoiceToggle = useCallback(async () => {
     if (isListening) {
-      stopListening()
-      // Auto-submit after stopping if there's a transcript
-      const currentTranscript = transcript + (interimTranscript ? ' ' + interimTranscript : '')
-      if (currentTranscript.trim()) {
-        setTimeout(() => {
-          handleAsk(currentTranscript.trim())
-        }, 300)
+      // Await the settle: the resolved text is the SETTLED stream
+      // final, never a partial snapshot (the old stop + 300ms
+      // setTimeout read is what truncated transcripts).
+      const settledText = await stopAndSettle()
+      if (settledText.trim()) {
+        handleAsk(settledText.trim())
       }
     } else {
       resetVoice()
-      startListening()
+      void startListening()
     }
-  }, [isListening, stopListening, startListening, resetVoice, transcript, interimTranscript, handleAsk])
+  }, [isListening, stopAndSettle, startListening, resetVoice, handleAsk])
 
   const handleTypedSubmit = () => {
     if (typedQuestion.trim()) {
@@ -267,6 +267,11 @@ export function CourseChat({ courseId, courseTopic, currentSectionId }: CourseCh
                   {fullTranscript ? (
                     <p className="text-sm text-slate-800 dark:text-slate-200">
                       {fullTranscript}
+                      {isSettling && (
+                        <span className="ml-2 text-xs text-primary-500 dark:text-primary-400">
+                          Transcribing...
+                        </span>
+                      )}
                       {isListening && (
                         <motion.span
                           animate={{ opacity: [0, 1, 0] }}
@@ -313,17 +318,19 @@ export function CourseChat({ courseId, courseTopic, currentSectionId }: CourseCh
                   )}
                   <button
                     onClick={handleVoiceToggle}
-                    disabled={isLoading}
+                    disabled={isLoading || isSettling}
                     className={cn(
                       'relative z-10 flex h-12 w-12 items-center justify-center rounded-full transition-all',
                       isListening
                         ? 'bg-primary-600 text-white shadow-lg shadow-primary-500/30'
                         : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-600',
-                      isLoading && 'opacity-50 cursor-not-allowed'
+                      (isLoading || isSettling) && 'opacity-50 cursor-not-allowed'
                     )}
-                    aria-label={isListening ? 'Stop and send' : 'Start recording'}
+                    aria-label={isSettling ? 'Transcribing' : isListening ? 'Stop and send' : 'Start recording'}
                   >
-                    {isListening ? (
+                    {isSettling ? (
+                      <Loader2 className="h-5 w-5 animate-spin" />
+                    ) : isListening ? (
                       <motion.div
                         animate={{ scale: [1, 1.1, 1] }}
                         transition={{ duration: 1, repeat: Infinity }}
@@ -338,7 +345,7 @@ export function CourseChat({ courseId, courseTopic, currentSectionId }: CourseCh
               </div>
 
               {/* Manual send if transcript available but not listening */}
-              {fullTranscript && !isListening && (
+              {fullTranscript && !isListening && !isSettling && (
                 <Button
                   onClick={() => handleAsk(fullTranscript)}
                   size="sm"
@@ -351,9 +358,13 @@ export function CourseChat({ courseId, courseTopic, currentSectionId }: CourseCh
 
               {/* Switch to typing */}
               <button
-                onClick={() => {
-                  if (isListening) stopListening()
-                  setTypedQuestion(fullTranscript)
+                onClick={async () => {
+                  if (isListening) {
+                    const settledText = await stopAndSettle()
+                    setTypedQuestion(settledText.trim() || fullTranscript)
+                  } else {
+                    setTypedQuestion(fullTranscript)
+                  }
                   setInputMode('typing')
                 }}
                 className="text-xs text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 flex items-center gap-1 self-center"

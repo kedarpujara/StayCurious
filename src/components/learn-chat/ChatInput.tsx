@@ -2,9 +2,9 @@
 
 import { useState, useCallback } from 'react'
 import { motion } from 'framer-motion'
-import { Send, Keyboard, Mic } from 'lucide-react'
+import { Send, Keyboard, Mic, Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui'
-import { useDeepgram } from '@/hooks/useDeepgram'
+import { useMuseVoice } from '@/hooks/useMuseVoice'
 import { cn } from '@/lib/utils/cn'
 
 interface ChatInputProps {
@@ -23,12 +23,13 @@ export function ChatInput({
 
   const {
     isListening,
+    isSettling,
     transcript,
     interimTranscript,
     startListening,
-    stopListening,
+    stopAndSettle,
     reset: resetVoice,
-  } = useDeepgram()
+  } = useMuseVoice()
 
   const fullTranscript = transcript + (interimTranscript ? ' ' + interimTranscript : '')
 
@@ -42,20 +43,20 @@ export function ChatInput({
     [disabled, onSubmit, resetVoice]
   )
 
-  const handleVoiceToggle = useCallback(() => {
+  const handleVoiceToggle = useCallback(async () => {
     if (isListening) {
-      stopListening()
-      const currentTranscript = transcript + (interimTranscript ? ' ' + interimTranscript : '')
-      if (currentTranscript.trim()) {
-        setTimeout(() => {
-          handleSubmit(currentTranscript.trim())
-        }, 300)
+      // Await the settle: the resolved text is the SETTLED stream
+      // final, never a partial snapshot (the old stop + 300ms
+      // setTimeout read is what truncated transcripts).
+      const settledText = await stopAndSettle()
+      if (settledText.trim()) {
+        handleSubmit(settledText.trim())
       }
     } else {
       resetVoice()
-      startListening()
+      void startListening()
     }
-  }, [isListening, stopListening, startListening, resetVoice, transcript, interimTranscript, handleSubmit])
+  }, [isListening, stopAndSettle, startListening, resetVoice, handleSubmit])
 
   const handleTypedSubmit = () => {
     handleSubmit(typedMessage)
@@ -78,6 +79,11 @@ export function ChatInput({
               {fullTranscript ? (
                 <p className="text-sm text-slate-800 dark:text-slate-200">
                   {fullTranscript}
+                  {isSettling && (
+                    <span className="ml-2 text-xs text-primary-500 dark:text-primary-400">
+                      Transcribing...
+                    </span>
+                  )}
                   {isListening && (
                     <motion.span
                       animate={{ opacity: [0, 1, 0] }}
@@ -124,17 +130,19 @@ export function ChatInput({
               )}
               <button
                 onClick={handleVoiceToggle}
-                disabled={disabled}
+                disabled={disabled || isSettling}
                 className={cn(
                   'relative z-10 flex h-12 w-12 items-center justify-center rounded-full transition-all',
                   isListening
                     ? 'bg-primary-600 text-white shadow-lg shadow-primary-500/30'
                     : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-600',
-                  disabled && 'opacity-50 cursor-not-allowed'
+                  (disabled || isSettling) && 'opacity-50 cursor-not-allowed'
                 )}
-                aria-label={isListening ? 'Stop and send' : 'Start recording'}
+                aria-label={isSettling ? 'Transcribing' : isListening ? 'Stop and send' : 'Start recording'}
               >
-                {isListening ? (
+                {isSettling ? (
+                  <Loader2 className="h-5 w-5 animate-spin" />
+                ) : isListening ? (
                   <motion.div animate={{ scale: [1, 1.1, 1] }} transition={{ duration: 1, repeat: Infinity }}>
                     <Mic className="h-5 w-5" />
                   </motion.div>
@@ -146,7 +154,7 @@ export function ChatInput({
           </div>
 
           {/* Manual send if transcript available but not listening */}
-          {fullTranscript && !isListening && (
+          {fullTranscript && !isListening && !isSettling && (
             <Button onClick={() => handleSubmit(fullTranscript)} size="sm" disabled={disabled} className="w-full">
               Send Question
             </Button>
@@ -154,9 +162,13 @@ export function ChatInput({
 
           {/* Switch to typing */}
           <button
-            onClick={() => {
-              if (isListening) stopListening()
-              setTypedMessage(fullTranscript)
+            onClick={async () => {
+              if (isListening) {
+                const settledText = await stopAndSettle()
+                setTypedMessage(settledText.trim() || fullTranscript)
+              } else {
+                setTypedMessage(fullTranscript)
+              }
               setInputMode('typing')
             }}
             className="text-xs text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 flex items-center gap-1 self-center"

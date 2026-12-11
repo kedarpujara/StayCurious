@@ -1,4 +1,4 @@
-export { useDeepgram } from './useDeepgram'
+export { useMuseVoice } from './useMuseVoice'
 export { useAIExplain, useAICourse, useAIQuiz } from './useAI'
 export { useCurio, useKarma } from './useCurio'
 export { useLeaderboard, useLeaderboardPosition } from './useLeaderboard'

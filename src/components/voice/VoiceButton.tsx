@@ -4,7 +4,7 @@ import { useState, useCallback, useRef, useEffect } from 'react'
 import { motion } from 'framer-motion'
 import { Mic, Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils/cn'
-import { useDeepgram } from '@/hooks/useDeepgram'
+import { useMuseVoice } from '@/hooks/useMuseVoice'
 
 interface VoiceButtonProps {
   onTranscriptUpdate: (transcript: string, isFinal: boolean) => void
@@ -24,12 +24,13 @@ export function VoiceButton({
     isConnected,
     isConnecting,
     isListening,
+    isSettling,
     transcript,
     interimTranscript,
     error,
     startListening,
-    stopListening,
-  } = useDeepgram()
+    stopAndSettle,
+  } = useMuseVoice()
 
   // Notify parent of transcript updates
   useEffect(() => {
@@ -52,14 +53,16 @@ export function VoiceButton({
   }, [error, onError])
 
   const handleToggle = useCallback(() => {
-    if (disabled || isConnecting) return
+    if (disabled || isConnecting || isSettling) return
 
     if (isListening) {
-      stopListening()
+      // Settle on the canonical stream final — the transcript state
+      // updates when it lands and the effect above forwards it.
+      void stopAndSettle()
     } else {
-      startListening()
+      void startListening()
     }
-  }, [isListening, isConnecting, startListening, stopListening, disabled])
+  }, [isListening, isConnecting, isSettling, startListening, stopAndSettle, disabled])
 
   return (
     <div className="relative">
@@ -84,21 +87,21 @@ export function VoiceButton({
       {/* Main button */}
       <motion.button
         onClick={handleToggle}
-        disabled={disabled || isConnecting}
+        disabled={disabled || isConnecting || isSettling}
         whileTap={{ scale: 0.95 }}
         className={cn(
           'relative z-10 flex h-24 w-24 items-center justify-center rounded-full shadow-lg transition-all duration-200',
           isListening
             ? 'bg-primary-600 text-white shadow-primary-500/30'
-            : isConnecting
+            : isConnecting || isSettling
             ? 'bg-primary-100 text-primary-600 dark:bg-primary-900/50 dark:text-primary-400'
             : 'bg-white text-slate-600 hover:bg-slate-50 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700',
-          (disabled || isConnecting) && 'cursor-not-allowed',
+          (disabled || isConnecting || isSettling) && 'cursor-not-allowed',
           'focus:outline-none focus:ring-4 focus:ring-primary-500/30'
         )}
-        aria-label={isConnecting ? 'Connecting...' : isListening ? 'Stop listening' : 'Start listening'}
+        aria-label={isConnecting ? 'Connecting...' : isSettling ? 'Transcribing...' : isListening ? 'Stop listening' : 'Start listening'}
       >
-        {isConnecting ? (
+        {isConnecting || isSettling ? (
           <Loader2 className="h-10 w-10 animate-spin" />
         ) : isListening ? (
           <motion.div
@@ -116,6 +119,10 @@ export function VoiceButton({
       {isConnecting ? (
         <p className="mt-4 text-center text-xs text-primary-500 dark:text-primary-400">
           Connecting...
+        </p>
+      ) : isSettling ? (
+        <p className="mt-4 text-center text-xs text-primary-500 dark:text-primary-400">
+          Transcribing...
         </p>
       ) : !isConnected && !isListening ? (
         <p className="mt-4 text-center text-xs text-slate-400 dark:text-slate-500">

@@ -15,7 +15,7 @@ _Prefix: `SC` · Repo: `~/projects/StayCurious` · Deploy: Vercel._
 | Server state | TanStack Query 5 |
 | Client state | Zustand 5 (transient UI only) |
 | AI providers | Anthropic Claude (Sonnet 4 for generation, Haiku 4.5 for chat) + OpenAI GPT-4o fallback |
-| Voice | Deepgram SDK 4 (real-time STT) |
+| Voice | Muse Voice Transcribe — realtime via the shared asr-stream-broker + batch fallback (spec: `docs/voice-streaming.md`) |
 | Web search | Tavily (for current-event topics) |
 | Deploy | Vercel (cron enabled) |
 | Markdown | react-markdown 10 |
@@ -37,7 +37,7 @@ src/
       learn-chat/             Chat-based lesson walkthrough
     api/
       ai/                     course, quiz, explain, lesson-chat, teach-back, eli5-verify
-      voice/token             Deepgram API token proxy
+      voice/transcribe        Batch fallback for voice input (WAV → Meta ASR)
       daily/                  Daily challenge submission + streaks
       cron/generate-daily     Vercel cron — picks tomorrow's topic (15:00 UTC)
       cron/monthly-snapshot   Captures monthly leaderboard
@@ -53,7 +53,7 @@ src/
     curio/                    Point formula + constants + badge triggers
     search/                   Tavily wrapper (invoked for recent topics)
     supabase/                 Client, server, middleware helpers
-  hooks/                      useAuth, useAI, useCurio, useDaily, useDeepgram
+  hooks/                      useAuth, useAI, useCurio, useDaily, useMuseVoice
   types/                      Shared TS interfaces (AIProvider, CourseContent, Quiz, …)
   constants/
 supabase/
@@ -79,7 +79,7 @@ SUPABASE_SERVICE_ROLE_KEY=            # server only
 ANTHROPIC_API_KEY=                    # at least one AI provider required
 OPENAI_API_KEY=
 
-DEEPGRAM_API_KEY=                     # voice input
+META_MODEL_API_KEY=  # voice batch fallback only — streaming credential lives in the broker project secrets
 TAVILY_API_KEY=                       # recent-topic web search
 ```
 
@@ -116,7 +116,7 @@ All tables have RLS. Server-side code uses the service role key; client-side use
 - **AI calls:** Always go through `/lib/ai/providers.ts` — never import the Anthropic/OpenAI SDK directly in routes. Provider selection honors `user.preferred_ai_provider` with fallback.
 - **Prompts:** All in `/lib/ai/prompts/`. Treat these like config — changes here retroactively affect course quality for all users.
 - **Course generation with web search:** `/api/ai/course` calls `isRecentTopic()`; if true, fetches Tavily context and injects it into the prompt so recent-event courses don't hallucinate.
-- **Voice:** `useDeepgram()` + `/api/voice/token` returns a short-lived API key to the client. Switching voice → typing preserves the transcript (regression fixed in `14b8719`).
+- **Voice:** `useMuseVoice()` streams mic PCM to the shared `asr-stream-broker` (same Supabase project/auth pool as Quillist) per the shared spec in `docs/voice-streaming.md`; the settled stream final is what lands in the input, and `/api/voice/transcribe` is the invisible batch fallback on the retained WAV. Switching voice → typing preserves the transcript (regression fixed in `14b8719`). No provider key ever reaches the browser.
 - **Curio economy:** `/lib/curio/calculateCurio.ts` owns the formula. Point changes ripple across the leaderboard retroactively, so treat edits as policy changes.
 
 ## DO NOT casually change
@@ -126,7 +126,7 @@ All tables have RLS. Server-side code uses the service role key; client-side use
 - **`check_and_award_badges()` function** — recently fixed (`awarded_at` vs `earned_at` in migration 025). Any SQL change here also needs a backfill plan.
 - **`/lib/ai/prompts/*`** — prompt quality is iterative and tested empirically.
 - **Auth middleware / `/lib/supabase/server.ts`** — cookie-based session refresh is SSR-sensitive.
-- **Deepgram token endpoint** — currently returns the raw API key; don't expose more than that, and consider moving to short-lived scoped tokens before public launch.
+- **The streaming transcription spec** (`docs/voice-streaming.md`) — shared verbatim with the Quillist app and quillist.co (`src/lib/voice/liveDraft.ts` + `museStreamClient.ts` are mirrored files). Change a stage in every client or in none.
 - **`isRecentTopic()` logic** — disabling it silently regresses current-events course accuracy.
 
 ## Known gotchas

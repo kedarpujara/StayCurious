@@ -4,12 +4,12 @@ import { useRef, useEffect, useCallback, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useQueryClient } from '@tanstack/react-query'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Check, Lightbulb, Send, Mic, X } from 'lucide-react'
+import { Check, Lightbulb, Send, Mic, X, Loader2 } from 'lucide-react'
 import { useLessonChat } from './hooks/useLessonChat'
 import { LessonMessage, LoadingMessage } from './LessonMessage'
 import { StepIndicator } from './StepIndicator'
 import { useCurio } from '@/hooks/useCurio'
-import { useDeepgram } from '@/hooks/useDeepgram'
+import { useMuseVoice } from '@/hooks/useMuseVoice'
 import { CurioRewardToast } from '@/components/ui'
 import { createClient } from '@/lib/supabase/client'
 import { cn } from '@/lib/utils/cn'
@@ -51,12 +51,13 @@ export function LearnChatContainer({
   const [inputValue, setInputValue] = useState('')
   const {
     isListening,
+    isSettling,
     transcript,
     interimTranscript,
     startListening,
-    stopListening,
+    stopAndSettle,
     reset: resetVoice,
-  } = useDeepgram()
+  } = useMuseVoice()
 
   const {
     state,
@@ -346,20 +347,22 @@ export function LearnChatContainer({
     }
   }
 
-  const handleVoiceToggle = useCallback(() => {
+  const handleVoiceToggle = useCallback(async () => {
     if (isListening) {
-      stopListening()
-      const currentTranscript = transcript + (interimTranscript ? ' ' + interimTranscript : '')
-      if (currentTranscript.trim()) {
-        setInputValue(currentTranscript.trim())
+      // Await the settle: the resolved text is the SETTLED stream
+      // final, never a partial snapshot (the old read-after-stop is
+      // what truncated transcripts).
+      const settledText = await stopAndSettle()
+      if (settledText.trim()) {
+        setInputValue(settledText.trim())
       }
       resetVoice()
     } else {
       setInputValue('')
       resetVoice()
-      startListening()
+      void startListening()
     }
-  }, [isListening, stopListening, startListening, resetVoice, transcript, interimTranscript])
+  }, [isListening, stopAndSettle, startListening, resetVoice])
 
   const showQuickReplies = state.messages.length > 0 && !state.isStreaming
   const lastMessage = state.messages[state.messages.length - 1]
@@ -495,13 +498,13 @@ export function LearnChatContainer({
           <div className="flex items-end gap-2">
             <div className="flex-1 relative">
               <textarea
-                value={isListening ? (transcript + (interimTranscript ? ' ' + interimTranscript : '')) : inputValue}
+                value={isListening || isSettling ? (transcript + (interimTranscript ? ' ' + interimTranscript : '')) : inputValue}
                 onChange={(e) => setInputValue(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder="Ask a follow-up question..."
+                placeholder={isSettling ? 'Transcribing...' : 'Ask a follow-up question...'}
                 className="w-full resize-none rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-4 py-3 text-base sm:text-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/20 transition-all touch-manipulation"
                 rows={1}
-                disabled={state.isStreaming || isListening}
+                disabled={state.isStreaming || isListening || isSettling}
                 style={{ fontSize: '16px' }}
               />
             </div>
@@ -510,17 +513,19 @@ export function LearnChatContainer({
             <motion.button
               whileTap={{ scale: 0.9 }}
               onClick={handleVoiceToggle}
-              disabled={state.isStreaming}
+              disabled={state.isStreaming || isSettling}
               className={cn(
                 'flex h-11 w-11 min-w-[44px] min-h-[44px] items-center justify-center rounded-full transition-all touch-manipulation',
                 isListening
                   ? 'bg-red-500 text-white shadow-lg shadow-red-500/30'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 active:bg-slate-200 dark:active:bg-slate-700',
-                state.isStreaming && 'opacity-50'
+                (state.isStreaming || isSettling) && 'opacity-50'
               )}
-              aria-label={isListening ? 'Stop recording' : 'Voice input'}
+              aria-label={isSettling ? 'Transcribing' : isListening ? 'Stop recording' : 'Voice input'}
             >
-              {isListening ? (
+              {isSettling ? (
+                <Loader2 className="h-5 w-5 animate-spin" />
+              ) : isListening ? (
                 <motion.div animate={{ scale: [1, 1.1, 1] }} transition={{ duration: 1, repeat: Infinity }}>
                   <Mic className="h-5 w-5" />
                 </motion.div>
