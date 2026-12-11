@@ -9,19 +9,20 @@ import type { AIProvider, CourseContent, Quiz } from '@/types'
 
 // Structured-output schema mirroring the CourseContent contract that the
 // validation below (and every downstream consumer) already expects.
+// NOTE: no min-length/min-items constraints — provider structured-output
+// modes reject them (fast 400s); non-emptiness is enforced by the route's
+// own validation below, exactly as it was for free-text JSON.
 const courseContentSchema = z.object({
   title: z.string().optional(),
-  sections: z
-    .array(
-      z.object({
-        id: z.string().min(1),
-        title: z.string().min(1),
-        content: z.string().min(1),
-        example: z.string().optional(),
-        estimatedMinutes: z.number(),
-      })
-    )
-    .min(1),
+  sections: z.array(
+    z.object({
+      id: z.string(),
+      title: z.string(),
+      content: z.string(),
+      example: z.string().optional(),
+      estimatedMinutes: z.number(),
+    })
+  ),
   totalEstimatedMinutes: z.number(),
 })
 
