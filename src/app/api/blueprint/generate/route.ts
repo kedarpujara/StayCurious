@@ -61,7 +61,6 @@ export async function POST(request: Request) {
       model,
       system: BLUEPRINT_SYSTEM,
       prompt: getBlueprintPrompt(topic, depth, searchContext),
-      temperature: 0.7,
     })
 
     // Parse JSON from response
